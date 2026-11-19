@@ -20,7 +20,7 @@ classifiers = [
 ] #additional classifiers can be found here: https://pypi.org/classifiers/
 
 dependencies = [
-    "numpy",
+    "numpy==2.5.5",  # the skellycam and skellytracker pin
     "pyyaml==6.0.3",  # the skellytracker pin
     "beartype==0.23.1",  # the skellycam and skellytracker pin
     "skellylogs",
