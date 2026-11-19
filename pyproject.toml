@@ -21,12 +21,12 @@ classifiers = [
 
 dependencies = [
     "numpy",
-    "pyyaml>=6.0",
-    "beartype>=0.22.9",
+    "pyyaml==6.0.3",  # the skellytracker pin
+    "beartype==0.23.1",  # the skellycam and skellytracker pin
     "skellylogs",
 ]
 
-requires-python = ">=3.11,<3.13"
+requires-python = "==3.13.18"  # the skellycam, skellytracker and freemocap pin
 
 dynamic = ["version"]
 
