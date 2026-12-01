@@ -1,8 +1,6 @@
 # Reconstruction math measurements — 2026-10-12
 
-This report records the initial optimization slice. Subsequent implementations,
-measurements, rejected candidates and current completion state are recorded in
-[VECTORIZATION-CHECKLIST.md](VECTORIZATION-CHECKLIST.md).
+This report records the initial NumPy vectorization optimization slice.
 
 Joint-attachment and landmark position calculation is about six times faster on
 the existing prepared reference recordings. These are isolated anchored-synthesis
