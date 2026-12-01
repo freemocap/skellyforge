@@ -36,11 +36,6 @@ def unsided_name_of(*, name: str) -> str:
     return name if side is None else name[len(side) + 1 :]
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Stage 3: sidedness
-# ═══════════════════════════════════════════════════════════════════════
-
-
 def expand_sided_entries(*, component: Mapping[str, object]) -> dict[str, dict[str, dict[str, object]]]:
     """Turn every sided entry into a `left_` and a `right_` one.
 

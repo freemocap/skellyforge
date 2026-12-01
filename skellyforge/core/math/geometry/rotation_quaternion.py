@@ -56,11 +56,6 @@ NUMBER_OF_QUATERNION_COMPONENTS: int = 4
 NUMBER_OF_SPATIAL_DIMENSIONS: int = 3
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Scalar RotationQuaternion (slot-based dataclass - hot-path safe)
-# ═══════════════════════════════════════════════════════════════════════
-
-
 @dataclass(slots=True, frozen=True, eq=False)
 class RotationQuaternion:
     """Unit quaternion for a single 3D rotation.
@@ -452,10 +447,7 @@ class RotationQuaternion:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Vectorized operations - pure numpy functions on (N, 4) arrays
-# ═══════════════════════════════════════════════════════════════════════
-#
+# Vectorized quaternion operations on (N, 4) float64 [w, x, y, z] arrays.
 # All functions operate on (N, 4) float64 arrays with columns [w, x, y, z]. They are the
 # vectorized equivalents of the RotationQuaternion methods above, element for element and
 # threshold for threshold, and are the ones used in the per-frame hot loop. No per-element
@@ -894,11 +886,6 @@ def post_multiply_by_constant(
         left=quaternions,
         right=_broadcast_constant(constant=constant, count=len(quaternions)),
     )
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# Internal helpers
-# ═══════════════════════════════════════════════════════════════════════
 
 
 def _broadcast_constant(*, constant: FloatArray, count: int) -> FloatArray:

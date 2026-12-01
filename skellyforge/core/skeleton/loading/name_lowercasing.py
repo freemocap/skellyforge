@@ -18,11 +18,6 @@ NAME_VALUED_KEYS: Final[frozenset[str]] = frozenset(
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Stage 2: lowercasing
-# ═══════════════════════════════════════════════════════════════════════
-
-
 def lowercase_names(*, node: object) -> object:
     """Lowercase every KEY, and those values that are names.
 

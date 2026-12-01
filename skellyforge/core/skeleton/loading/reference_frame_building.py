@@ -29,11 +29,6 @@ NEGATED_AXIS: Final[dict[SpatialAxis, SpatialAxis]] = {
 AXIS_ENTRY_KEYS: Final[frozenset[str]] = frozenset({"landmark", "type", "negate"})
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Stage 4: reference geometry -> ReferenceFrameDefinition
-# ═══════════════════════════════════════════════════════════════════════
-
-
 def build_reference_frame_definition(
     *, segment_name: str, reference_geometry: Mapping[str, object]
 ) -> ReferenceFrameDefinition:

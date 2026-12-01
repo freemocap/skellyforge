@@ -15,11 +15,6 @@ import yaml
 INCLUDE_KEY: Final[str] = "$include"
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Stage 1: includes
-# ═══════════════════════════════════════════════════════════════════════
-
-
 def resolve_includes(*, node: object, base_directory: Path, include_stack: tuple[Path, ...]) -> object:
     """Replace every `{$include: path}` mapping with the parsed contents of that file.
 

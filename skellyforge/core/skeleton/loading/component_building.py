@@ -87,11 +87,6 @@ class LoadedComponent:
     chains: dict[str, object] = field(default_factory=dict)
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Putting the stages together
-# ═══════════════════════════════════════════════════════════════════════
-
-
 def load_component(*, path: Path, name: str) -> LoadedComponent:
     """Load one component YAML file into landmark, segment and grouping objects.
 
