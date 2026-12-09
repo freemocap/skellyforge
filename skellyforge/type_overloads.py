@@ -12,9 +12,11 @@ from typing import Any
 import numpy as np
 
 # Written as an explicit ``np.ndarray[..., np.dtype[...]]`` subscription rather than
-# ``numpy.typing.NDArray[np.float64]``: under numpy >= 2.5 ``NDArray`` is a PEP-695
-# alias whose ``ScalarT`` typevar beartype cannot reduce to a concrete dtype, which
-# makes beartype skip decorating every annotated function instead of checking it.
+# ``numpy.typing.NDArray[np.float64]``: numpy 2.5 made ``NDArray`` a PEP-695 type alias,
+# which beartype supports from 0.23.0. With an older beartype, functions annotated with it
+# would silently go unchecked, so numpy >= 2.5 needs ``beartype>=0.23`` (pinned to 0.23.1).
+# No test would notice the checks going dead: the relevant tests accept either a beartype
+# violation or a ValueError.
 FloatArray = np.ndarray[Any, np.dtype[np.float64]]
 
 LandmarkNameString = str

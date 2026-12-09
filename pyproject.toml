@@ -20,13 +20,13 @@ classifiers = [
 ] #additional classifiers can be found here: https://pypi.org/classifiers/
 
 dependencies = [
-    "numpy",
-    "pyyaml>=6.0",
-    "beartype>=0.22.9",
+    "numpy==2.5.5",  # the skellycam and skellytracker pin
+    "pyyaml==6.0.3",  # the skellytracker pin
+    "beartype==0.23.1",  # the skellycam and skellytracker pin
     "skellylogs",
 ]
 
-requires-python = ">=3.11,<3.13"
+requires-python = "==3.13.18"  # the skellycam, skellytracker and freemocap pin
 
 dynamic = ["version"]
 
@@ -34,7 +34,7 @@ dynamic = ["version"]
 recording-viewer = ["pyarrow>=18"]
 
 [dependency-groups]
-dev = ["poethepoet", "pytest>=9.1.1", "coverage", "black", "bumpver", "isort", "pip-tools"]
+dev = ["poethepoet", "pytest>=9.1.1", "coverage", "black", "bumpver", "isort", "pip-tools", "scipy==1.18.1"]  # scipy: the skellycam and skellytracker pin
 
 [tool.uv]
 default-groups = ["dev"]
