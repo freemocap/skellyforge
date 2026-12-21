@@ -153,7 +153,8 @@ def decompose_euler_batch(*, quaternions: FloatArray, sequence: str) -> FloatArr
     angles = np.zeros((len(matrices), 3), dtype=np.float64)
     if symmetric:
         cosine = np.clip(matrix[:, 2, 2], -1.0, 1.0)
-        angles[:, 1] = np.arccos(cosine)
+        sine = np.hypot(matrix[:, 0, 2], matrix[:, 1, 2])
+        angles[:, 1] = np.arctan2(sine, cosine)
         free = np.abs(cosine) < 1.0 - _LOCK_EPSILON
         angles[free, 0] = np.arctan2(matrix[free, 0, 2], -matrix[free, 1, 2])
         angles[free, 2] = np.arctan2(matrix[free, 2, 0], matrix[free, 2, 1])
@@ -163,7 +164,8 @@ def decompose_euler_batch(*, quaternions: FloatArray, sequence: str) -> FloatArr
         angles[negative_lock, 0] = np.arctan2(matrix[negative_lock, 0, 1], matrix[negative_lock, 0, 0])
     else:
         sine = np.clip(matrix[:, 0, 2], -1.0, 1.0)
-        angles[:, 1] = np.arcsin(sine)
+        cosine = np.hypot(matrix[:, 1, 2], matrix[:, 2, 2])
+        angles[:, 1] = np.arctan2(sine, cosine)
         free = np.abs(sine) < 1.0 - _LOCK_EPSILON
         angles[free, 0] = np.arctan2(-matrix[free, 1, 2], matrix[free, 2, 2])
         angles[free, 2] = np.arctan2(-matrix[free, 0, 1], matrix[free, 0, 0])
@@ -225,12 +227,14 @@ def _symmetric_permutation_matrix(*, first: str, middle: str) -> FloatArray:
 def _extract_tait_bryan_xyz_style(*, matrix: FloatArray) -> tuple[float, float, float]:
     """Angles (a, b, c) of R = Rx(a)·Ry(b)·Rz(c), from the rotation matrix.
 
-    b = asin(R[0,2]); away from the ±90° lock, a and c come off the stable
-    column/row entries. At the lock, c is pinned to zero and a absorbs it -
-    the branch choice keeps compose(decompose(R)) == R exact.
+    Use atan2(R[0,2], hypot(R[1,2], R[2,2])) instead of asin(R[0,2]) so gimbal
+    lock retains full float64 precision instead of sqrt(eps) roundoff. Away from
+    the +-90 deg lock, a and c come off the stable column/row entries. At the
+    lock, c is pinned to zero and a absorbs it so compose(decompose(R)) == R.
     """
     sin_b = float(np.clip(matrix[0, 2], -1.0, 1.0))
-    b = float(np.arcsin(sin_b))
+    cos_b = float(np.hypot(matrix[1, 2], matrix[2, 2]))
+    b = float(np.arctan2(sin_b, cos_b))
     if abs(sin_b) < 1.0 - _LOCK_EPSILON:
         a = float(np.arctan2(-matrix[1, 2], matrix[2, 2]))
         c = float(np.arctan2(-matrix[0, 1], matrix[0, 0]))
@@ -245,13 +249,14 @@ def _extract_tait_bryan_xyz_style(*, matrix: FloatArray) -> tuple[float, float, 
 def _extract_symmetric_zxz_style(*, matrix: FloatArray) -> tuple[float, float, float]:
     """Angles (a, b, c) of R = Ez(a)·Ex(b)·Ez(c), from the rotation matrix.
 
-    Read straight off the product's entries: R[2,2] = cos(b); R[0,2] = sin(a)
-    sin(b) and R[1,2] = -cos(a) sin(b) give a; R[2,0] = sin(b) cos(c) and
-    R[2,1] = sin(b) cos(a) give c. At either lock (b = 0 or π) only the sum /
-    difference a ± c is observable - c is pinned to zero and a absorbs it.
+    Use atan2(hypot(R[0,2], R[1,2]), R[2,2]) instead of acos(R[2,2]) so the 0
+    and pi locks retain full float64 precision instead of sqrt(eps) roundoff.
+    At either lock only the sum or difference a +- c is observable, so c is
+    pinned to zero and a absorbs it.
     """
     cos_b = float(np.clip(matrix[2, 2], -1.0, 1.0))
-    b = float(np.arccos(cos_b))
+    sin_b = float(np.hypot(matrix[0, 2], matrix[1, 2]))
+    b = float(np.arctan2(sin_b, cos_b))
     if abs(cos_b) < 1.0 - _LOCK_EPSILON:
         a = float(np.arctan2(matrix[0, 2], -matrix[1, 2]))
         c = float(np.arctan2(matrix[2, 0], matrix[2, 1]))
