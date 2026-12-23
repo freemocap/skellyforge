@@ -69,7 +69,7 @@ import numpy as np
 from skellyforge.core.skeleton.skeleton_definition import SkeletonDefinition  # noqa: TC001 - runtime type checking
 from skellyforge.core.skeleton.skeleton_pose import SkeletonPose  # noqa: TC001 - runtime type checking
 from skellyforge.core.skeleton.pose.pose_tensor import PoseTensor
-from skellyforge.core.skeleton.pose.scale_tensor import ScaleTensor
+from skellyforge.core.skeleton.pose.scale_tensor import ScaleTensor, SegmentScaleMode
 from skellyforge.type_overloads import LandmarkNameString, RigidBodySegmentName
 
 DEFAULT_SCALE_WINDOW_FRAMES: int = 30
@@ -149,6 +149,7 @@ class ModelScaleFit:
     segment_lengths: Mapping[RigidBodySegmentName, float]
     measured_segment_names: frozenset[RigidBodySegmentName]
     voting_segment_names: frozenset[RigidBodySegmentName]
+    segment_scales_xyz: Mapping[RigidBodySegmentName, tuple[float, float, float]] | None = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.fitted_scale) or not self.fitted_scale > 0.0:
@@ -212,7 +213,11 @@ def scale_voting_segment_names(
 
 def fit_model_scale_arrays(*, skeleton: SkeletonDefinition, segment_names: tuple[str, ...],
                           scales: np.ndarray, segment_present: np.ndarray,
-                          voting_segment_names: Set[RigidBodySegmentName]) -> ModelScaleFit:
+                          voting_segment_names: Set[RigidBodySegmentName],
+                          scale_mode: SegmentScaleMode = "individual",
+                          anisotropic_scaling: bool = False,
+                          axis_scales: np.ndarray | None = None,
+                          axis_present: np.ndarray | None = None) -> ModelScaleFit:
     """Fit full-recording array evidence once; no per-frame streaming-fitter calls.
 
     Preserve authored segment order and each segment's input sample order.
@@ -228,8 +233,17 @@ def fit_model_scale_arrays(*, skeleton: SkeletonDefinition, segment_names: tuple
     if not np.isfinite(values[present]).all() or np.any(values[present] <= 0):
         raise ValueError("Present scale evidence must be finite and positive")
     from skellyforge.core.skeleton.pose.scale_tensor import ScaleGeometry
-    return ScaleGeometry(skeleton=skeleton, voting_segment_names=voting_segment_names).fit(
-        scales=values, segment_present=present).to_fit()
+    return ScaleGeometry(
+        skeleton=skeleton,
+        voting_segment_names=voting_segment_names,
+        scale_mode=scale_mode,
+        anisotropic_scaling=anisotropic_scaling,
+    ).fit(
+        scales=values,
+        segment_present=present,
+        axis_scales=axis_scales,
+        axis_present=axis_present,
+    ).to_fit()
 
 
 
@@ -238,6 +252,10 @@ def fit_model_scale(
     skeleton: SkeletonDefinition,
     scale_samples: Mapping[RigidBodySegmentName, Sequence[float] | np.ndarray],
     voting_segment_names: Set[RigidBodySegmentName],
+    scale_mode: SegmentScaleMode = "individual",
+    anisotropic_scaling: bool = False,
+    axis_scales: np.ndarray | None = None,
+    axis_present: np.ndarray | None = None,
 ) -> ModelScaleFit:
     """Adapt ragged per-segment readings to the shared numerical scale fitter.
 
@@ -279,8 +297,17 @@ def fit_model_scale(
         values[:len(samples), column] = samples
         present[:len(samples), column] = True
     from skellyforge.core.skeleton.pose.scale_tensor import ScaleGeometry
-    return ScaleGeometry(skeleton=skeleton, voting_segment_names=voting_segment_names).fit(
-        scales=values, segment_present=present).to_fit()
+    return ScaleGeometry(
+        skeleton=skeleton,
+        voting_segment_names=voting_segment_names,
+        scale_mode=scale_mode,
+        anisotropic_scaling=anisotropic_scaling,
+    ).fit(
+        scales=values,
+        segment_present=present,
+        axis_scales=axis_scales,
+        axis_present=axis_present,
+    ).to_fit()
 
 
 
@@ -372,6 +399,8 @@ class StreamingModelScaleFitter:
         skeleton: SkeletonDefinition,
         voting_segment_names: Set[RigidBodySegmentName],
         window_frames: int = DEFAULT_SCALE_WINDOW_FRAMES,
+        scale_mode: SegmentScaleMode = "individual",
+        anisotropic_scaling: bool = False,
     ) -> None:
         if window_frames < 1:
             raise ValueError(f"window_frames must be at least 1 - got {window_frames}")
@@ -387,10 +416,19 @@ class StreamingModelScaleFitter:
         self._voting_segment_names = frozenset(voting_segment_names)
         self._window_frames = window_frames
         from skellyforge.core.skeleton.pose.scale_tensor import ScaleGeometry
-        self._geometry = ScaleGeometry(skeleton=skeleton, voting_segment_names=voting_segment_names)
-        self._scale_values = np.full((window_frames, len(self._geometry.segment_names)), np.nan)
-        self._sample_counts = np.zeros(len(self._geometry.segment_names), np.int64)
+        self._geometry = ScaleGeometry(
+            skeleton=skeleton,
+            voting_segment_names=voting_segment_names,
+            scale_mode=scale_mode,
+            anisotropic_scaling=anisotropic_scaling,
+        )
+        seg_count = len(self._geometry.segment_names)
+        self._scale_values = np.full((window_frames, seg_count), np.nan)
+        self._sample_counts = np.zeros(seg_count, np.int64)
         self._next_slots = np.zeros_like(self._sample_counts)
+        self._axis_values = np.full((window_frames, seg_count, 3), np.nan)
+        self._axis_counts = np.zeros((seg_count, 3), np.int64)
+        self._axis_next_slots = np.zeros_like(self._axis_counts)
 
     @property
     def voting_segment_names(self) -> frozenset[RigidBodySegmentName]:
@@ -430,10 +468,55 @@ class StreamingModelScaleFitter:
         self._next_slots[:] = (self._next_slots + additions) % self._window_frames
         self._sample_counts[:] = np.minimum(self._window_frames, self._sample_counts + additions)
 
+    def observe_axis_scales(
+        self,
+        *,
+        poses: PoseTensor,
+        landmark_names: tuple[str, ...],
+        landmark_positions: np.ndarray,
+        landmark_present: np.ndarray,
+    ) -> None:
+        """Append per-axis (X, Y, Z) scale readings for multi-axis segments."""
+        if not self._geometry.anisotropic_scaling or not landmark_names:
+            return
+        from skellyforge.core.skeleton.pose.scale_tensor import measure_segment_axis_scales
+        a_scales, a_present = measure_segment_axis_scales(
+            skeleton=self._skeleton,
+            segment_names=self._geometry.segment_names,
+            origins=poses.origins,
+            orientations=poses.orientations,
+            segment_present=poses.segment_present,
+            landmark_names=landmark_names,
+            landmark_positions=landmark_positions,
+            landmark_present=landmark_present,
+        )
+        for axis in range(3):
+            ap = a_present[:, :, axis]
+            if not np.any(ap):
+                continue
+            add_a = ap.sum(axis=0)
+            ord_a = np.cumsum(ap, axis=0) - 1
+            ret_a = ap & (ord_a >= (add_a - self._window_frames)[None, :])
+            s_idx, c_idx = np.nonzero(ret_a)
+            sl = (self._axis_next_slots[c_idx, axis] + ord_a[s_idx, c_idx]) % self._window_frames
+            self._axis_values[sl, c_idx, axis] = a_scales[s_idx, c_idx, axis]
+            self._axis_next_slots[:, axis] = (self._axis_next_slots[:, axis] + add_a) % self._window_frames
+            self._axis_counts[:, axis] = np.minimum(self._window_frames, self._axis_counts[:, axis] + add_a)
+
     def current_tensor(self) -> ScaleTensor:
         """Return the same fit as current_fit with dense named numerical fields."""
         present = np.arange(self._window_frames)[:, None] < self._sample_counts[None, :]
-        return self._geometry.fit(scales=self._scale_values, segment_present=present)
+        axis_present = (
+            np.arange(self._window_frames)[:, None, None] < self._axis_counts[None, :, :]
+            if self._geometry.anisotropic_scaling
+            else None
+        )
+        return self._geometry.fit(
+            scales=self._scale_values,
+            segment_present=present,
+            axis_scales=self._axis_values if self._geometry.anisotropic_scaling else None,
+            axis_present=axis_present,
+        )
 
     def current_fit(self) -> ModelScaleFit:
         """The fit over everything observed so far.
@@ -449,3 +532,6 @@ class StreamingModelScaleFitter:
         self._scale_values.fill(np.nan)
         self._sample_counts.fill(0)
         self._next_slots.fill(0)
+        self._axis_values.fill(np.nan)
+        self._axis_counts.fill(0)
+        self._axis_next_slots.fill(0)
