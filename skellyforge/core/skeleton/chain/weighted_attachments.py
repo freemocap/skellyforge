@@ -1,9 +1,9 @@
-"""Translation-only weighted attachments, with fixed observed anchor.
+"""Translation-only weighted attachments, with optional fixed anchor or per-segment weights.
 
-Minimize ||t-o||² + strength ||B t-d||² over present segments. Every recovered
-position has unit weight. Rotations, fitted offsets, and presence are untouched.
-The small operator depends only on topology, presence, and fixed strength; its
-SVD is cached by presence pattern, never repeated for each frame in a chunk.
+Minimize sum_s w_s ||t_s-o_s||² + strength ||B t-d||² over present segments.
+When `anchor_index` is set, that segment is fixed when present; when None, every
+present segment is free and observation weights determine where the chain anchors.
+Rotations, fitted offsets, and presence are untouched.
 """
 
 from collections import OrderedDict
@@ -23,13 +23,14 @@ class WeightedAttachmentGeometry:
 
     Absent segments/edges contribute no terms. Disconnected present components
     retain their observed translation preference; no missing pose is completed.
-    Any named anchor is supported, and is fixed only when it is present.
+    Any named anchor is supported (fixed only when present), or `None` to leave
+    every segment free under `observation_weights`.
     Prepared read-only topology must not be mutated, including by temporarily
     changing array writeability. Fitted geometry vectors may change independently.
     """
 
     segment_names: tuple[str, ...]
-    anchor_index: int
+    anchor_index: int | None
     edge_parents: np.ndarray
     edge_children: np.ndarray
     landmark_names: tuple[str, ...]
@@ -43,13 +44,13 @@ class WeightedAttachmentGeometry:
             raise ValueError("Attachment strength must be finite and nonnegative")
 
     @classmethod
-    def from_skeleton(cls, *, skeleton: SkeletonDefinition, anchor_segment_name: str,
+    def from_skeleton(cls, *, skeleton: SkeletonDefinition, anchor_segment_name: str | None = None,
                       strength: float = 1.0) -> "WeightedAttachmentGeometry":
         names = tuple(skeleton.segments)
         indices = {name: i for i, name in enumerate(names)}
-        if anchor_segment_name not in indices:
+        if anchor_segment_name is not None and anchor_segment_name not in indices:
             raise ValueError("Anchor must name a known segment")
-        return cls(names, indices[anchor_segment_name],
+        return cls(names, indices[anchor_segment_name] if anchor_segment_name is not None else None,
                    _readonly([indices[j.parent.name] for j in skeleton.joints.values()], np.int64),
                    _readonly([indices[j.child.name] for j in skeleton.joints.values()], np.int64),
                    tuple(skeleton.landmarks),
@@ -75,7 +76,9 @@ class WeightedAttachmentGeometry:
                     and len(topology) == len(cached[4])
                     and all(column is previous for column, previous in zip(topology, cached[4]))):
                 return
-        if geometry.segment_names != self.segment_names or geometry.anchor_index != self.anchor_index:
+        if geometry.segment_names != self.segment_names or (
+            self.anchor_index is not None and geometry.anchor_index != self.anchor_index
+        ):
             raise ValueError("Geometry segment axis and anchor must match prepared topology")
         if (geometry.attachment_owners.dtype.kind not in "iu"
                 or not np.array_equal(geometry.attachment_owners, self.edge_parents)):
@@ -111,7 +114,10 @@ class WeightedAttachmentGeometry:
         if cached is not None:
             self._operators.move_to_end(key)
             return cached
-        free = np.flatnonzero(present & (np.arange(len(present)) != self.anchor_index))
+        if self.anchor_index is None:
+            free = np.flatnonzero(present)
+        else:
+            free = np.flatnonzero(present & (np.arange(len(present)) != self.anchor_index))
         edges = np.flatnonzero(present[self.edge_parents] & present[self.edge_children])
         incidence = (self.edge_children[edges, None] == free[None, :]).astype(float)
         incidence -= self.edge_parents[edges, None] == free[None, :]
@@ -126,14 +132,15 @@ class WeightedAttachmentGeometry:
             correction = (right.T * gain) @ left.T
         else:
             correction = np.empty((len(free), 0))
-        cached = free, edges, correction
+        cached = free, edges, incidence, correction
         self._operators[key] = cached
         if len(self._operators) > 128:
             self._operators.popitem(last=False)
         return cached
 
     def positions(self, *, geometry: AnchoredSkeletonGeometry, world_orientations: np.ndarray,
-                  segment_present: np.ndarray, observed_origins: np.ndarray) -> ConnectedPositionBatch:
+                  segment_present: np.ndarray, observed_origins: np.ndarray,
+                  observation_weights: np.ndarray | None = None) -> ConnectedPositionBatch:
         """Batch matching presence patterns and preserve caller-owned arrays."""
         self._validate_geometry(geometry)
         rotations = np.asarray(world_orientations, dtype=np.float64)
@@ -147,6 +154,14 @@ class WeightedAttachmentGeometry:
             raise ValueError("Observed origins must have shape (frames, segments, 3)")
         if not np.isfinite(observed[present]).all():
             raise ValueError("Present observed origins must be finite")
+        weights = None
+        if observation_weights is not None:
+            weights = np.asarray(observation_weights, dtype=np.float64)
+            if weights.shape != present.shape:
+                raise ValueError("Observation weights must have shape (frames, segments)")
+            present_weights = weights[present]
+            if not np.isfinite(present_weights).all() or np.any(present_weights <= 0):
+                raise ValueError("Present observation weights must be finite and positive")
         selected = rotations[present]
         if (not np.isfinite(selected).all()
                 or np.any(np.abs(np.linalg.norm(selected, axis=-1) - 1) > UNIT_QUATERNION_TOLERANCE)):
@@ -167,11 +182,30 @@ class WeightedAttachmentGeometry:
             patterns, groups = np.unique(present, axis=0, return_inverse=True)
             # Loop over unique patterns, not frames; every matching frame batches.
             for group, pattern in enumerate(patterns):
-                free, edges, correction = self._operator(pattern)
+                free, edges, incidence, correction = self._operator(pattern)
+                if not len(edges) or not len(free):
+                    continue
                 rows = np.flatnonzero(groups == group)
                 residual = (observed[rows[:, None], self.edge_children[edges]]
                             - observed[rows[:, None], self.edge_parents[edges]] - offsets[rows[:, None], edges])
-                origins[rows[:, None], free] -= np.einsum("se,fec->fsc", correction, residual)
+                if weights is None:
+                    origins[rows[:, None], free] -= np.einsum("se,fec->fsc", correction, residual)
+                elif self.strength <= 1e6:
+                    w = weights[rows[:, None], free]
+                    laplacian = self.strength * (incidence.T @ incidence)
+                    system = np.broadcast_to(laplacian, (len(rows), len(free), len(free))).copy()
+                    diag = np.arange(len(free))
+                    system[:, diag, diag] += w
+                    rhs = -self.strength * np.einsum("es,fec->fsc", incidence, residual)
+                    origins[rows[:, None], free] += np.linalg.solve(system, rhs)
+                else:
+                    for offset_idx, row in enumerate(rows):
+                        inv_sqrt_w = 1.0 / np.sqrt(weights[row, free])
+                        scaled_b = incidence * inv_sqrt_w[None, :]
+                        left, singular, right = np.linalg.svd(scaled_b, full_matrices=False)
+                        gain = singular / (1.0 / self.strength + singular**2)
+                        delta = -inv_sqrt_w[:, None] * ((right.T * gain) @ (left.T @ residual[offset_idx]))
+                        origins[row, free] += delta
         landmark_present = present[:, geometry.landmark_owners].copy()
         landmarks = np.where(landmark_present[..., None], origins[:, geometry.landmark_owners]
                              + rotate(geometry.landmark_owners, geometry.landmark_vectors), np.nan)

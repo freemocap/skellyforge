@@ -245,3 +245,70 @@ def test_cache_reuses_decompositions_and_is_bounded(monkeypatch):
         raise AssertionError("Cached pattern must not decompose again")
     monkeypatch.setattr(np.linalg, "svd", fail)
     solver.positions(**single)
+
+
+def test_unpinned_observation_weights_match_normal_equations_and_high_weight_dominates():
+    solver, kwargs = fixture(strength=1., anchor="pelvis", frames=7)
+    unpinned = WeightedAttachmentGeometry(
+        solver.segment_names, None, solver.edge_parents, solver.edge_children,
+        solver.landmark_names, solver.landmark_owners, strength=1.0,
+    )
+    present, observed = kwargs["segment_present"], kwargs["observed_origins"]
+    offsets = edge_offsets(kwargs)
+    ones = np.ones_like(present, dtype=float)
+    np.testing.assert_allclose(
+        unpinned.positions(**kwargs, observation_weights=ones).segment_origins,
+        unpinned.positions(**kwargs).segment_origins,
+        atol=1e-10,
+    )
+    rng = np.random.default_rng(123)
+    weights = rng.uniform(0.05, 5.0, size=present.shape)
+    result = unpinned.positions(**kwargs, observation_weights=weights)
+    active_edges = present[:, unpinned.edge_parents] & present[:, unpinned.edge_children]
+    for frame in range(len(present)):
+        free = np.flatnonzero(present[frame])
+        edges = np.flatnonzero(active_edges[frame])
+        b = (unpinned.edge_children[edges, None] == free[None, :]).astype(float)
+        b -= unpinned.edge_parents[edges, None] == free[None, :]
+        error = observed[frame, unpinned.edge_children[edges]] - observed[frame, unpinned.edge_parents[edges]] - offsets[frame, edges]
+        delta = np.linalg.solve(np.diag(weights[frame, free]) + b.T @ b, -b.T @ error)
+        np.testing.assert_allclose(result.segment_origins[frame, free], observed[frame, free] + delta, atol=1e-8)
+
+    # High-weight skull with noisy low-weight pelvis keeps skull near its observation.
+    skull_idx = unpinned.segment_names.index("skull")
+    pelvis_idx = unpinned.segment_names.index("pelvis")
+    seated_weights = np.full(present.shape, 0.05)
+    seated_weights[:, skull_idx] = 10.0
+    seated_weights[:, pelvis_idx] = 1e-4
+    noisy_observed = observed.copy()
+    noisy_observed[:, pelvis_idx] += np.array([500.0, -500.0, 500.0])
+    clean_res = unpinned.positions(**kwargs, observation_weights=seated_weights)
+    noisy_res = unpinned.positions(**dict(kwargs, observed_origins=noisy_observed), observation_weights=seated_weights)
+    skull_present = present[:, skull_idx] & present[:, pelvis_idx]
+    assert np.any(skull_present)
+    skull_shift = np.linalg.norm(
+        noisy_res.segment_origins[skull_present, skull_idx] - clean_res.segment_origins[skull_present, skull_idx],
+        axis=-1,
+    )
+    assert np.all(skull_shift < 1.0)
+
+    # Stiff limit (strength > 1e6) with weights stays finite and satisfies rigid offsets.
+    stiff = replace(unpinned, strength=1e12).positions(**kwargs, observation_weights=weights)
+    gaps = stiff.segment_origins[:, unpinned.edge_children] - stiff.segment_origins[:, unpinned.edge_parents] - offsets
+    np.testing.assert_allclose(gaps[active_edges], 0.0, atol=1e-5)
+
+
+def test_observation_weights_validation():
+    solver, kwargs = fixture()
+    present = kwargs["segment_present"]
+    present_frame, present_seg = np.argwhere(present)[0]
+    with pytest.raises(ValueError, match="weights must have shape"):
+        solver.positions(**kwargs, observation_weights=np.ones((len(present), 1)))
+    zero = np.ones(present.shape)
+    zero[present_frame, present_seg] = 0.0
+    with pytest.raises(ValueError, match="finite and positive"):
+        solver.positions(**kwargs, observation_weights=zero)
+    nan_w = np.ones(present.shape)
+    nan_w[present_frame, present_seg] = np.nan
+    with pytest.raises(ValueError, match="finite and positive"):
+        solver.positions(**kwargs, observation_weights=nan_w)
